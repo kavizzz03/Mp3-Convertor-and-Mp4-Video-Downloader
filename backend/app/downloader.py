@@ -290,13 +290,9 @@ def _base_ydl_opts(platform: str | None = None) -> dict[str, Any]:
         "fragment_retries": 3,
     }
     if platform == "youtube":
-        # Use yt-dlp's official multi-client fallback for YouTube on cloud IPs
-        # without forcing a mismatched User-Agent header.
-        opts["extractor_args"] = {
-            "youtube": {
-                "player_client": ["tv", "web_safari", "web"],
-            }
-        }
+        # Let yt-dlp's default cookie-compatible client strategy (with Node 22 EJS)
+        # run without forcing 'tv' or a mismatched User-Agent header.
+        pass
     else:
         # Keep TikTok, Facebook, and Instagram headers unchanged
         opts["http_headers"] = {
@@ -463,10 +459,18 @@ def analyze_url_sync(url: str) -> VideoInfoResponse:
 
         if info is None:
             if "confirm you" in lower_msg and "bot" in lower_msg:
+                diag = get_cookie_diagnostics()
+                if diag.get("youtube_signed_in_cookies"):
+                    raise ValueError(
+                        "YouTube rejected or expired the current cookies on this server IP. "
+                        "Export fresh YouTube cookies from a new Incognito window (sign in to YouTube, "
+                        "export cookies.txt, then immediately close the Incognito window) and update "
+                        "your Render Secret File."
+                    ) from exc
                 raise ValueError(
                     "YouTube requires authentication from this server IP. "
-                    "Add a YouTube cookies.txt Secret File (/etc/secrets/cookies.txt) or "
-                    "YTDLP_COOKIES environment variable in Render to enable YouTube downloads."
+                    "Add a signed-in YouTube cookies.txt Secret File (/etc/secrets/cookies.txt) "
+                    "in Render to enable YouTube downloads."
                 ) from exc
             if platform == "instagram" and (
                 "there is no video in this post" in lower_msg
