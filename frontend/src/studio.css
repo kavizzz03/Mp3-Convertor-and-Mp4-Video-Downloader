@@ -1,0 +1,60 @@
+/* Lightweight, 60/120fps-optimized stylesheet for DownVid Studio v3 */
+html {
+  scroll-behavior: auto;
+}
+
+body {
+  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  background: #f6f7fc;
+  color: #0f172a;
+  overflow-x: hidden;
+  text-rendering: optimizeLegibility;
+}
+
+/* Single static gradient — no fixed attachment, no animated blur orbs, zero scroll repaint */
+.studio-bg {
+  background:
+    radial-gradient(60rem 26rem at 12% 0%, rgba(99, 102, 241, 0.11), transparent 62%),
+    radial-gradient(50rem 24rem at 90% 2%, rgba(14, 165, 233, 0.10), transparent 60%),
+    #f6f7fc;
+}
+
+@keyframes fadeInFast {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: fadeInFast 0.28s ease-out both;
+}
+
+/* Fast, GPU-only scroll reveal */
+.reveal {
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.3s ease-out, transform 0.3s ease-out;
+  will-change: opacity, transform;
+}
+
+.reveal.is-in {
+  opacity: 1;
+  transform: none;
+  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-enter {
+    animation: none;
+  }
+  .reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}

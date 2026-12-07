@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+frontend/node_modules
+frontend/dist
+backend/.venv
+backend/__pycache__
+backend/app/__pycache__
+backend/tests
+**/__pycache__
+*.pyc
+*.pyo
+.env
+.env.*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,21 @@
+# Render Blueprint — Vexel Media Downloader
+# Deploy via Render Dashboard -> Blueprints -> New Blueprint Instance
+services:
+  - type: web
+    name: vexel-media-downloader
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: singapore
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: JOB_TTL_SECONDS
+        value: "900"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: LOG_LEVEL
+        value: INFO

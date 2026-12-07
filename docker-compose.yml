@@ -1,0 +1,14 @@
+services:
+  vexel-media-downloader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vexel-media-downloader
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - JOB_TTL_SECONDS=900
+      - CORS_ORIGINS=*
+      - LOG_LEVEL=INFO
+    restart: unless-stopped
