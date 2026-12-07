@@ -43,8 +43,12 @@ def detect_platform(url: str) -> str | None:
     return None
 
 
-def sanitize_filename(title: str, max_length: int = 120) -> str:
-    """Sanitize a video title into a clean, cross-platform safe filename stem."""
+def sanitize_filename(title: str, max_length: int = 100, max_bytes: int = 160) -> str:
+    """Sanitize a video title into a clean, cross-platform safe filename stem.
+
+    Enforces both character length and UTF-8 byte length so multi-byte scripts
+    (e.g. Sinhala, Tamil, CJK, emojis) never exceed Linux/macOS/Windows limits.
+    """
     if not title or not title.strip():
         return "downloaded_media"
 
@@ -59,6 +63,12 @@ def sanitize_filename(title: str, max_length: int = 120) -> str:
 
     if len(cleaned) > max_length:
         cleaned = cleaned[:max_length].rstrip(" ._-")
+
+    # Truncate cleanly on UTF-8 character boundaries to stay within max_bytes
+    encoded = cleaned.encode("utf-8")
+    if len(encoded) > max_bytes:
+        cleaned = encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip(" ._-")
+
     return cleaned or "downloaded_media"
 
 

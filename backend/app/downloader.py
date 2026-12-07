@@ -554,14 +554,14 @@ class DownloadManager:
                 job.safe_filename = safe_stem
 
             if job.mode == "mp4":
-                mp4_path = self._download_mp4(job, safe_stem, prog_start=5.0, prog_end=92.0)
+                mp4_path = self._download_mp4(job, prog_start=5.0, prog_end=92.0)
                 self._register_file(job, "mp4", f"{safe_stem}.mp4", mp4_path)
             elif job.mode == "mp3":
-                mp3_path = self._download_mp3(job, safe_stem, prog_start=5.0, prog_end=92.0)
+                mp3_path = self._download_mp3(job, prog_start=5.0, prog_end=92.0)
                 self._register_file(job, "mp3", f"{safe_stem}.mp3", mp3_path)
             else:
                 # Both MP4 + MP3: download MP4 once, then extract MP3 locally with FFmpeg
-                mp4_path = self._download_mp4(job, safe_stem, prog_start=5.0, prog_end=72.0)
+                mp4_path = self._download_mp4(job, prog_start=5.0, prog_end=72.0)
                 self._register_file(job, "mp4", f"{safe_stem}.mp4", mp4_path)
 
                 self._update(
@@ -573,7 +573,7 @@ class DownloadManager:
                     speed=None,
                     eta=None,
                 )
-                mp3_path = self._extract_mp3_from_video(job, mp4_path, safe_stem)
+                mp3_path = self._extract_mp3_from_video(job, mp4_path)
                 self._register_file(job, "mp3", f"{safe_stem}.mp3", mp3_path)
 
             self._update(
@@ -644,9 +644,12 @@ class DownloadManager:
         return hook
 
     def _download_mp4(
-        self, job: DownloadJob, safe_stem: str, prog_start: float, prog_end: float
+        self, job: DownloadJob, prog_start: float, prog_end: float
     ) -> Path:
-        out_tmpl = str(job.work_dir / f"{safe_stem}.%(ext)s")
+        # Use a short ASCII temp filename on server disk so multi-byte Unicode titles
+        # (Sinhala, Tamil, CJK, emojis) never hit Linux's 255-byte filename limit.
+        # The original video title is preserved in Content-Disposition when streaming.
+        out_tmpl = str(job.work_dir / "media.%(ext)s")
         height = job.video_height
         if height:
             fmt_selector = (
@@ -676,9 +679,9 @@ class DownloadManager:
         return mp4_path
 
     def _download_mp3(
-        self, job: DownloadJob, safe_stem: str, prog_start: float, prog_end: float
+        self, job: DownloadJob, prog_start: float, prog_end: float
     ) -> Path:
-        out_tmpl = str(job.work_dir / f"{safe_stem}.%(ext)s")
+        out_tmpl = str(job.work_dir / "media.%(ext)s")
         opts = _base_ydl_opts()
         opts.update(
             {
@@ -703,12 +706,12 @@ class DownloadManager:
             raise RuntimeError("MP3 file was not produced after conversion.")
         return mp3_path
 
-    def _extract_mp3_from_video(self, job: DownloadJob, mp4_path: Path, safe_stem: str) -> Path:
+    def _extract_mp3_from_video(self, job: DownloadJob, mp4_path: Path) -> Path:
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
             raise RuntimeError("FFmpeg not found on server; cannot extract MP3 audio.")
 
-        mp3_path = job.work_dir / f"{safe_stem}.mp3"
+        mp3_path = job.work_dir / "media.mp3"
         cmd = [
             ffmpeg_bin,
             "-y",

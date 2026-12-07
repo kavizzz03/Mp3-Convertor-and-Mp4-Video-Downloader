@@ -35,6 +35,14 @@ def test_sanitize_filename():
     assert sanitize_filename("   ") == "downloaded_media"
     long_title = "A" * 200
     assert len(sanitize_filename(long_title, max_length=80)) == 80
+    # Multi-byte Sinhala + emoji title must stay safely under Linux 255-byte filename limit
+    sinhala_title = (
+        "397K views · 14K reactions බ්ලෙන්ඩර් එකත් අරන් කොහෙද ගියේ 🤣😂 "
+        "ගෙදර ඉන්නවා කිව්වට බ්ලෙන්ඩර් එක නම් හැමතැනම ON වෙනවා! 😂 අන්තිම වෙනකම් බලන්න"
+    )
+    sanitized = sanitize_filename(sinhala_title)
+    assert len(sanitized.encode("utf-8")) <= 160
+    assert sanitized.startswith("397K views")
 
 
 def test_content_disposition_unicode():
