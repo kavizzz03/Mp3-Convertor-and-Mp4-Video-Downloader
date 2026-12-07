@@ -52,21 +52,45 @@ def _quality_badge(height: int) -> str | None:
 
 
 def _get_cookie_file() -> str | None:
-    """Optionally decode base64 cookies from env for Render deployments."""
-    cookie_path = os.getenv("COOKIES_FILE")
-    if cookie_path and Path(cookie_path).is_file():
-        return cookie_path
+    """Resolve YouTube/social cookies from Render Secret Files or environment variables.
+
+    Priority:
+      1. COOKIES_FILE env var (explicit path)
+      2. /etc/secrets/cookies.txt (Render Secret File default path)
+      3. YTDLP_COOKIES env var (raw Netscape cookies.txt text)
+      4. YTDLP_COOKIES_B64 env var (base64-encoded cookies.txt)
+
+    Copies to a writable temp file because Render secret mounts are read-only and
+    yt-dlp may attempt to update cookie expiry timestamps.
+    """
+    writable_target = Path(tempfile.gettempdir()) / "vexel_ytdlp_cookies.txt"
+
+    for candidate in (os.getenv("COOKIES_FILE"), "/etc/secrets/cookies.txt"):
+        if candidate and Path(candidate).is_file():
+            try:
+                content = Path(candidate).read_bytes()
+                if content.strip():
+                    writable_target.write_bytes(content)
+                    return str(writable_target)
+            except OSError as exc:  # pragma: no cover - defensive
+                logger.warning("Failed to read cookie file %s: %s", candidate, exc)
+
+    raw_cookies = os.getenv("YTDLP_COOKIES")
+    if raw_cookies and raw_cookies.strip():
+        try:
+            writable_target.write_text(raw_cookies.strip() + "\n", encoding="utf-8")
+            return str(writable_target)
+        except OSError as exc:  # pragma: no cover - defensive
+            logger.warning("Failed to write YTDLP_COOKIES: %s", exc)
 
     cookies_b64 = os.getenv("YTDLP_COOKIES_B64")
-    if cookies_b64:
-        target = Path(tempfile.gettempdir()) / "vexel_ytdlp_cookies.txt"
-        if not target.exists():
-            try:
-                target.write_bytes(base64.b64decode(cookies_b64))
-            except Exception as exc:  # pragma: no cover - defensive
-                logger.warning("Failed to decode YTDLP_COOKIES_B64: %s", exc)
-                return None
-        return str(target)
+    if cookies_b64 and cookies_b64.strip():
+        try:
+            writable_target.write_bytes(base64.b64decode(cookies_b64.strip()))
+            return str(writable_target)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("Failed to decode YTDLP_COOKIES_B64: %s", exc)
+
     return None
 
 
@@ -194,7 +218,14 @@ def analyze_url_sync(url: str) -> VideoInfoResponse:
             info = ydl.extract_info(normalized, download=False)
     except yt_dlp.utils.DownloadError as exc:
         msg = str(exc)
-        if "Private video" in msg or "login" in msg.lower():
+        lower_msg = msg.lower()
+        if "confirm you" in lower_msg and "bot" in lower_msg:
+            raise ValueError(
+                "YouTube requires authentication from this server IP. "
+                "Add a YouTube cookies.txt Secret File (/etc/secrets/cookies.txt) or "
+                "YTDLP_COOKIES environment variable in Render to enable YouTube downloads."
+            ) from exc
+        if "Private video" in msg or "login" in lower_msg:
             raise ValueError("This video is private or requires login and cannot be accessed.") from exc
         if "Video unavailable" in msg:
             raise ValueError("This video is unavailable or has been removed.") from exc
