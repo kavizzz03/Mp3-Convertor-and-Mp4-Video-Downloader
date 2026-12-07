@@ -236,12 +236,26 @@ def _collect_merged_cookie_lines() -> tuple[list[str], list[str]]:
 def get_cookie_diagnostics() -> dict[str, object]:
     """Return safe, non-sensitive cookie status for /api/health."""
     rows, sources = _collect_merged_cookie_lines()
-    domains = {row.split("\t")[0].lower().lstrip("#httponly_") for row in rows if "\t" in row}
+    domains = set()
+    yt_cookie_names = set()
+    for row in rows:
+        parts = row.split("\t")
+        if len(parts) == 7:
+            domain = parts[0].lower().removeprefix("#httponly_")
+            domains.add(domain)
+            if "youtube.com" in domain or "google.com" in domain:
+                yt_cookie_names.add(parts[5])
+
     has_yt = any("youtube.com" in d or "google.com" in d for d in domains)
+    has_yt_auth = bool(
+        yt_cookie_names
+        & {"SID", "HSID", "SSID", "LOGIN_INFO", "__Secure-1PSID", "__Secure-3PSID", "SAPISID"}
+    )
     has_ig = any("instagram.com" in d for d in domains)
     return {
         "cookies_configured": len(rows) > 0,
         "youtube_cookies": has_yt,
+        "youtube_signed_in_cookies": has_yt_auth,
         "instagram_cookies": has_ig,
         "cookie_count": len(rows),
         "cookie_sources": sources,
@@ -264,7 +278,7 @@ def _get_cookie_file() -> str | None:
         return None
 
 
-def _base_ydl_opts() -> dict[str, Any]:
+def _base_ydl_opts(platform: str | None = None) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -274,14 +288,24 @@ def _base_ydl_opts() -> dict[str, Any]:
         "socket_timeout": 30,
         "retries": 3,
         "fragment_retries": 3,
-        "http_headers": {
+    }
+    if platform == "youtube":
+        # Use yt-dlp's official multi-client fallback for YouTube on cloud IPs
+        # without forcing a mismatched User-Agent header.
+        opts["extractor_args"] = {
+            "youtube": {
+                "player_client": ["tv", "web_safari", "web"],
+            }
+        }
+    else:
+        # Keep TikTok, Facebook, and Instagram headers unchanged
+        opts["http_headers"] = {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                 "Chrome/131.0.0.0 Safari/537.36"
             )
-        },
-    }
+        }
     node_bin = shutil.which("node")
     if node_bin:
         opts["js_runtimes"] = {"node": {"path": node_bin}}
@@ -408,7 +432,7 @@ def analyze_url_sync(url: str) -> VideoInfoResponse:
             "Unsupported URL. Please enter a valid YouTube, TikTok, Instagram, or Facebook link."
         )
 
-    opts = _base_ydl_opts()
+    opts = _base_ydl_opts(platform)
     opts["skip_download"] = True
     opts["check_formats"] = False
     opts["format"] = "bestvideo*+bestaudio/best"
@@ -647,7 +671,7 @@ class DownloadManager:
             )
 
             # Inspect title first so final filename always matches linked video title
-            probe_opts = _base_ydl_opts()
+            probe_opts = _base_ydl_opts(job.platform)
             probe_opts["skip_download"] = True
             probe_opts["check_formats"] = False
             if job.platform == "instagram":
@@ -772,7 +796,7 @@ class DownloadManager:
         else:
             fmt_selector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
 
-        opts = _base_ydl_opts()
+        opts = _base_ydl_opts(job.platform)
         opts.update(
             {
                 "format": fmt_selector,
@@ -794,7 +818,7 @@ class DownloadManager:
         self, job: DownloadJob, prog_start: float, prog_end: float
     ) -> Path:
         out_tmpl = str(job.work_dir / "media.%(ext)s")
-        opts = _base_ydl_opts()
+        opts = _base_ydl_opts(job.platform)
         opts.update(
             {
                 "format": "bestaudio/best",
