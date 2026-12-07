@@ -123,6 +123,23 @@ def _normalize_netscape_cookies(raw_text: str) -> str | None:
             out_lines.append("\t".join(parts))
             valid_entries += 1
 
+    # 3. Support raw browser "Cookie: name=value; name2=value2" header strings
+    if "=" in text and ";" in text and "\n" not in text:
+        header_body = text[7:].strip() if text.lower().startswith("cookie:") else text
+        header_lines = ["# Netscape HTTP Cookie File"]
+        header_count = 0
+        for pair in header_body.split(";"):
+            if "=" not in pair:
+                continue
+            name, value = pair.split("=", 1)
+            name = name.strip()
+            value = value.strip()
+            if name:
+                header_lines.append(f".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{name}\t{value}")
+                header_count += 1
+        if header_count > 0:
+            return "\n".join(header_lines) + "\n"
+
     if valid_entries == 0:
         return None
     return "\n".join(out_lines) + "\n"
@@ -133,9 +150,10 @@ def _get_cookie_file() -> str | None:
 
     Priority:
       1. COOKIES_FILE env var (explicit path)
-      2. /etc/secrets/cookies.txt (Render Secret File default path)
-      3. YTDLP_COOKIES env var (raw Netscape or JSON cookies text)
-      4. YTDLP_COOKIES_B64 env var (base64-encoded cookies.txt)
+      2. /etc/secrets/cookies.txt (Render Secret File default path) or any file in /etc/secrets/
+      3. ./cookies.txt (Render Docker WORKDIR secret mount)
+      4. YTDLP_COOKIES env var (raw Netscape, JSON, or Cookie header text)
+      5. YTDLP_COOKIES_B64 env var (base64-encoded cookies.txt)
 
     Normalizes to strict Netscape format and writes to a writable temp file because
     Render secret mounts are read-only and yt-dlp may update cookie timestamps.
@@ -143,7 +161,17 @@ def _get_cookie_file() -> str | None:
     writable_target = Path(tempfile.gettempdir()) / "vexel_ytdlp_cookies.txt"
     raw_content: str | None = None
 
-    for candidate in (os.getenv("COOKIES_FILE"), "/etc/secrets/cookies.txt"):
+    candidates: list[str] = []
+    if os.getenv("COOKIES_FILE"):
+        candidates.append(os.environ["COOKIES_FILE"])
+    candidates.extend(["/etc/secrets/cookies.txt", "/app/backend/cookies.txt", "/app/cookies.txt"])
+    secrets_dir = Path("/etc/secrets")
+    if secrets_dir.is_dir():
+        for entry in sorted(secrets_dir.iterdir()):
+            if entry.is_file() and str(entry) not in candidates:
+                candidates.append(str(entry))
+
+    for candidate in candidates:
         if candidate and Path(candidate).is_file():
             try:
                 text = Path(candidate).read_text(encoding="utf-8", errors="ignore")
