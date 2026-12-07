@@ -320,6 +320,31 @@ def _extract_video_qualities(info: dict[str, Any]) -> list[QualityOption]:
     return options
 
 
+def _extract_instagram_reel_fallback_url(url: str) -> str | None:
+    """Convert an Instagram /p/<shortcode>/ URL to /reel/<shortcode>/ as fallback."""
+    match = re.search(r"instagram\.com/(?:p|tv)/([A-Za-z0-9_-]+)", url)
+    if match:
+        return f"https://www.instagram.com/reel/{match.group(1)}/"
+    return None
+
+
+def _pick_first_video_entry(info: dict[str, Any]) -> dict[str, Any] | None:
+    """For playlist/carousel responses (e.g. Instagram multi-slide posts), pick the first video."""
+    if info.get("_type") != "playlist":
+        return info
+    entries = [e for e in (info.get("entries") or []) if isinstance(e, dict)]
+    if not entries:
+        return None
+    for entry in entries:
+        formats = entry.get("formats") or []
+        has_video = any(
+            fmt.get("vcodec") not in (None, "none") for fmt in formats
+        ) or entry.get("vcodec") not in (None, "none")
+        if has_video:
+            return entry
+    return entries[0]
+
+
 def analyze_url_sync(url: str) -> VideoInfoResponse:
     """Synchronously inspect a media URL and return metadata & qualities."""
     normalized = normalize_url(url)
@@ -333,37 +358,66 @@ def analyze_url_sync(url: str) -> VideoInfoResponse:
     opts["skip_download"] = True
     opts["check_formats"] = False
     opts["format"] = "bestvideo*+bestaudio/best"
+    if platform == "instagram":
+        # Allow inspecting multi-slide Instagram carousels so video slides aren't missed
+        opts["noplaylist"] = False
+        opts["playlistend"] = 10
 
+    target_url = normalized
+    info: dict[str, Any] | None = None
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(normalized, download=False)
+            info = ydl.extract_info(target_url, download=False)
     except yt_dlp.utils.DownloadError as exc:
         msg = str(exc)
         lower_msg = msg.lower()
-        if "confirm you" in lower_msg and "bot" in lower_msg:
-            raise ValueError(
-                "YouTube requires authentication from this server IP. "
-                "Add a YouTube cookies.txt Secret File (/etc/secrets/cookies.txt) or "
-                "YTDLP_COOKIES environment variable in Render to enable YouTube downloads."
-            ) from exc
-        if "Private video" in msg or "login" in lower_msg:
-            raise ValueError("This video is private or requires login and cannot be accessed.") from exc
-        if "Video unavailable" in msg:
-            raise ValueError("This video is unavailable or has been removed.") from exc
-        raise ValueError(f"Could not fetch video information: {msg.splitlines()[-1]}") from exc
+
+        # Instagram /p/<id>/ posts that are actually reels or gated often work via /reel/<id>/
+        if platform == "instagram" and "there is no video in this post" in lower_msg:
+            reel_url = _extract_instagram_reel_fallback_url(normalized)
+            if reel_url and reel_url != normalized:
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(reel_url, download=False)
+                        target_url = reel_url
+                except Exception:
+                    info = None
+
+        if info is None:
+            if "confirm you" in lower_msg and "bot" in lower_msg:
+                raise ValueError(
+                    "YouTube requires authentication from this server IP. "
+                    "Add a YouTube cookies.txt Secret File (/etc/secrets/cookies.txt) or "
+                    "YTDLP_COOKIES environment variable in Render to enable YouTube downloads."
+                ) from exc
+            if platform == "instagram" and (
+                "there is no video in this post" in lower_msg
+                or "empty media response" in lower_msg
+                or "login required" in lower_msg
+            ):
+                raise ValueError(
+                    "No downloadable video was found in this Instagram post. "
+                    "It may be a photo-only post, or Instagram may require Instagram cookies "
+                    "in Render's cookies.txt when accessed from a cloud server."
+                ) from exc
+            if "Private video" in msg or "login" in lower_msg:
+                raise ValueError("This video is private or requires login and cannot be accessed.") from exc
+            if "Video unavailable" in msg:
+                raise ValueError("This video is unavailable or has been removed.") from exc
+            raise ValueError(f"Could not fetch video information: {msg.splitlines()[-1]}") from exc
     except Exception as exc:
         raise ValueError(f"Failed to analyze URL: {exc}") from exc
 
     if not info:
         raise ValueError("No media information could be extracted from this URL.")
 
-    # Handle playlist/carousel by taking first entry
-    if info.get("_type") == "playlist" and info.get("entries"):
-        entries = [e for e in info["entries"] if e]
-        if not entries:
-            raise ValueError("No downloadable media found at this URL.")
-        info = entries[0]
+    picked = _pick_first_video_entry(info)
+    if not picked:
+        raise ValueError("No downloadable media found at this URL.")
+    info = picked
 
+    # If carousel entry has its own direct webpage_url, use it for downloading
+    resolved_url = info.get("webpage_url") or target_url
     title = info.get("title") or info.get("fulltitle") or f"{platform.title()} Video"
     safe_name = sanitize_filename(title)
     duration = info.get("duration")
@@ -376,7 +430,7 @@ def analyze_url_sync(url: str) -> VideoInfoResponse:
     video_qualities = _extract_video_qualities(info)
 
     return VideoInfoResponse(
-        url=normalized,
+        url=resolved_url,
         platform=platform,
         title=title,
         safe_filename=safe_name,
@@ -541,11 +595,15 @@ class DownloadManager:
             # Inspect title first so final filename always matches linked video title
             probe_opts = _base_ydl_opts()
             probe_opts["skip_download"] = True
+            probe_opts["check_formats"] = False
+            if job.platform == "instagram":
+                probe_opts["noplaylist"] = False
+                probe_opts["playlistend"] = 10
             with yt_dlp.YoutubeDL(probe_opts) as ydl:
                 info = ydl.extract_info(job.url, download=False)
-                if info and info.get("_type") == "playlist" and info.get("entries"):
-                    entries = [e for e in info["entries"] if e]
-                    info = entries[0] if entries else info
+                if info:
+                    picked = _pick_first_video_entry(info)
+                    info = picked or info
 
             raw_title = (info or {}).get("title") or (info or {}).get("fulltitle") or f"{job.platform.title()} Video"
             safe_stem = sanitize_filename(raw_title)
