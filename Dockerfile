@@ -1,7 +1,7 @@
 # ==============================================================================
 # Stage 1: Build React + Vite Light-Theme Frontend
 # ==============================================================================
-FROM node:22-alpine AS frontend-builder
+FROM node:22-slim AS frontend-builder
 
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
@@ -22,12 +22,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     STATIC_DIR=/app/frontend/dist \
     JOB_TTL_SECONDS=900
 
-# Install FFmpeg (required for MP4 merging and MP3 audio extraction) & curl for healthchecks
+# Install FFmpeg (MP4/MP3) & curl for healthchecks; copy Node 22 for yt-dlp YouTube EJS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=frontend-builder /usr/local/bin/node /usr/local/bin/node
 
 WORKDIR /app/backend
 

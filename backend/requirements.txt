@@ -1,6 +1,6 @@
 fastapi>=0.115.6
 uvicorn[standard]>=0.34.0
-yt-dlp>=2025.1.15
+yt-dlp[default]>=2025.1.15
 pydantic>=2.11.0
 python-multipart>=0.0.20
 pytest>=8.3.4

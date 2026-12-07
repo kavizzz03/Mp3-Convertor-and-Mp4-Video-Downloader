@@ -228,6 +228,9 @@ def _base_ydl_opts() -> dict[str, Any]:
             )
         },
     }
+    node_bin = shutil.which("node")
+    if node_bin:
+        opts["js_runtimes"] = {"node": {"path": node_bin}}
     cookie_file = _get_cookie_file()
     if cookie_file:
         opts["cookiefile"] = cookie_file
@@ -328,6 +331,8 @@ def analyze_url_sync(url: str) -> VideoInfoResponse:
 
     opts = _base_ydl_opts()
     opts["skip_download"] = True
+    opts["check_formats"] = False
+    opts["format"] = "bestvideo*+bestaudio/best"
 
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:

@@ -73,6 +73,7 @@ async def health_check() -> dict[str, object]:
         "status": "ok",
         "service": "vexel-media-downloader",
         "ffmpeg_available": shutil.which("ffmpeg") is not None,
+        "node_available": shutil.which("node") is not None,
         "cookies_configured": _get_cookie_file() is not None,
         "active_jobs": len(manager.jobs),
     }
