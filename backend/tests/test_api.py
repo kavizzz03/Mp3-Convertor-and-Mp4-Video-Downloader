@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from fastapi.testclient import TestClient
 
-from app.downloader import DownloadJob, StoredFile, _normalize_netscape_cookies
+from app.downloader import DownloadJob, StoredFile, _normalize_netscape_cookies, get_cookie_diagnostics
 from app.main import app, manager
 from app.utils import build_content_disposition, detect_platform, sanitize_filename
 
@@ -83,6 +83,16 @@ def test_normalize_cookies_json_and_netscape():
 
     # Invalid random text returns None instead of crashing yt-dlp
     assert _normalize_netscape_cookies("just some random text") is None
+
+
+def test_multi_platform_cookie_merge(monkeypatch):
+    monkeypatch.setenv("YOUTUBE_COOKIES", ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\tyt_token")
+    monkeypatch.setenv("INSTAGRAM_COOKIES", ".instagram.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\tig_token")
+    diag = get_cookie_diagnostics()
+    assert diag["cookies_configured"] is True
+    assert diag["youtube_cookies"] is True
+    assert diag["instagram_cookies"] is True
+    assert diag["cookie_count"] >= 2
 
 
 def test_file_download_and_auto_server_deletion(tmp_path: Path):

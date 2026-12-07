@@ -145,65 +145,119 @@ def _normalize_netscape_cookies(raw_text: str) -> str | None:
     return "\n".join(out_lines) + "\n"
 
 
-def _get_cookie_file() -> str | None:
-    """Resolve YouTube/social cookies from Render Secret Files or environment variables.
+def _collect_merged_cookie_lines() -> tuple[list[str], list[str]]:
+    """Collect and merge cookies from ALL configured Render Secret Files & env vars.
 
-    Priority:
-      1. COOKIES_FILE env var (explicit path)
-      2. /etc/secrets/cookies.txt (Render Secret File default path) or any file in /etc/secrets/
-      3. ./cookies.txt (Render Docker WORKDIR secret mount)
-      4. YTDLP_COOKIES env var (raw Netscape, JSON, or Cookie header text)
-      5. YTDLP_COOKIES_B64 env var (base64-encoded cookies.txt)
-
-    Normalizes to strict Netscape format and writes to a writable temp file because
-    Render secret mounts are read-only and yt-dlp may update cookie timestamps.
+    Supports keeping YouTube, Instagram, Facebook, and TikTok cookies in separate
+    Render Secret Files (e.g., /etc/secrets/youtube_cookies.txt + /etc/secrets/instagram_cookies.txt)
+    or in one combined /etc/secrets/cookies.txt without one ever overwriting the other.
     """
-    writable_target = Path(tempfile.gettempdir()) / "vexel_ytdlp_cookies.txt"
-    raw_content: str | None = None
+    raw_sources: list[tuple[str, str]] = []
+    seen_paths: set[str] = set()
 
     candidates: list[str] = []
-    if os.getenv("COOKIES_FILE"):
-        candidates.append(os.environ["COOKIES_FILE"])
-    candidates.extend(["/etc/secrets/cookies.txt", "/app/backend/cookies.txt", "/app/cookies.txt"])
+    for env_path_var in ("COOKIES_FILE", "YOUTUBE_COOKIES_FILE", "INSTAGRAM_COOKIES_FILE"):
+        val = os.getenv(env_path_var)
+        if val:
+            candidates.append(val)
+
+    candidates.extend([
+        "/etc/secrets/cookies.txt",
+        "/etc/secrets/youtube_cookies.txt",
+        "/etc/secrets/instagram_cookies.txt",
+        "/app/backend/cookies.txt",
+        "/app/cookies.txt",
+    ])
+
     secrets_dir = Path("/etc/secrets")
     if secrets_dir.is_dir():
         for entry in sorted(secrets_dir.iterdir()):
-            if entry.is_file() and str(entry) not in candidates:
+            if entry.is_file():
                 candidates.append(str(entry))
 
     for candidate in candidates:
-        if candidate and Path(candidate).is_file():
+        if not candidate:
+            continue
+        p = Path(candidate)
+        if p.is_file():
+            resolved = str(p.resolve())
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
             try:
-                text = Path(candidate).read_text(encoding="utf-8", errors="ignore")
+                text = p.read_text(encoding="utf-8", errors="ignore")
                 if text.strip():
-                    raw_content = text
-                    break
+                    raw_sources.append((p.name, text))
             except OSError as exc:  # pragma: no cover - defensive
                 logger.warning("Failed to read cookie file %s: %s", candidate, exc)
 
-    if not raw_content:
-        raw_cookies = os.getenv("YTDLP_COOKIES")
-        if raw_cookies and raw_cookies.strip():
-            raw_content = raw_cookies
+    for env_var in ("YTDLP_COOKIES", "YOUTUBE_COOKIES", "INSTAGRAM_COOKIES"):
+        val = os.getenv(env_var)
+        if val and val.strip():
+            raw_sources.append((env_var, val))
 
-    if not raw_content:
-        cookies_b64 = os.getenv("YTDLP_COOKIES_B64")
-        if cookies_b64 and cookies_b64.strip():
+    for b64_var in ("YTDLP_COOKIES_B64", "YOUTUBE_COOKIES_B64", "INSTAGRAM_COOKIES_B64"):
+        val = os.getenv(b64_var)
+        if val and val.strip():
             try:
-                raw_content = base64.b64decode(cookies_b64.strip()).decode("utf-8", errors="ignore")
+                decoded = base64.b64decode(val.strip()).decode("utf-8", errors="ignore")
+                if decoded.strip():
+                    raw_sources.append((b64_var, decoded))
             except Exception as exc:  # pragma: no cover - defensive
-                logger.warning("Failed to decode YTDLP_COOKIES_B64: %s", exc)
+                logger.warning("Failed to decode %s: %s", b64_var, exc)
 
-    if not raw_content:
+    merged_rows: list[str] = []
+    seen_row_keys: set[tuple[str, str]] = set()
+    used_sources: list[str] = []
+
+    for source_name, raw_text in raw_sources:
+        normalized = _normalize_netscape_cookies(raw_text)
+        if not normalized:
+            logger.warning("Cookie source '%s' could not be parsed; skipping.", source_name)
+            continue
+        added_from_source = 0
+        for line in normalized.splitlines():
+            if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
+                continue
+            parts = line.split("\t")
+            if len(parts) != 7:
+                continue
+            key = (parts[0].lower(), parts[5])
+            if key not in seen_row_keys:
+                seen_row_keys.add(key)
+                merged_rows.append(line)
+                added_from_source += 1
+        if added_from_source > 0:
+            used_sources.append(source_name)
+
+    return merged_rows, used_sources
+
+
+def get_cookie_diagnostics() -> dict[str, object]:
+    """Return safe, non-sensitive cookie status for /api/health."""
+    rows, sources = _collect_merged_cookie_lines()
+    domains = {row.split("\t")[0].lower().lstrip("#httponly_") for row in rows if "\t" in row}
+    has_yt = any("youtube.com" in d or "google.com" in d for d in domains)
+    has_ig = any("instagram.com" in d for d in domains)
+    return {
+        "cookies_configured": len(rows) > 0,
+        "youtube_cookies": has_yt,
+        "instagram_cookies": has_ig,
+        "cookie_count": len(rows),
+        "cookie_sources": sources,
+    }
+
+
+def _get_cookie_file() -> str | None:
+    """Write merged, normalized Netscape cookies to a writable temp file for yt-dlp."""
+    rows, _sources = _collect_merged_cookie_lines()
+    if not rows:
         return None
 
-    normalized = _normalize_netscape_cookies(raw_content)
-    if not normalized:
-        logger.warning("Provided cookies content could not be parsed as Netscape or JSON cookies; ignoring.")
-        return None
-
+    writable_target = Path(tempfile.gettempdir()) / "vexel_ytdlp_cookies.txt"
+    content = "# Netscape HTTP Cookie File\n" + "\n".join(rows) + "\n"
     try:
-        writable_target.write_text(normalized, encoding="utf-8")
+        writable_target.write_text(content, encoding="utf-8")
         return str(writable_target)
     except OSError as exc:  # pragma: no cover - defensive
         logger.warning("Failed to write normalized cookie file: %s", exc)

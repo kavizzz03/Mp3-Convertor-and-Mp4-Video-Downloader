@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .downloader import DownloadManager, _get_cookie_file, analyze_url_sync, periodic_cleanup_loop
+from .downloader import DownloadManager, analyze_url_sync, get_cookie_diagnostics, periodic_cleanup_loop
 from .schemas import AnalyzeRequest, DownloadStartRequest, JobStatusResponse, VideoInfoResponse
 from .utils import build_content_disposition
 
@@ -74,7 +74,7 @@ async def health_check() -> dict[str, object]:
         "service": "vexel-media-downloader",
         "ffmpeg_available": shutil.which("ffmpeg") is not None,
         "node_available": shutil.which("node") is not None,
-        "cookies_configured": _get_cookie_file() is not None,
+        **get_cookie_diagnostics(),
         "active_jobs": len(manager.jobs),
     }
 
