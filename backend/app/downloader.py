@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -51,47 +53,133 @@ def _quality_badge(height: int) -> str | None:
     return None
 
 
+def _normalize_netscape_cookies(raw_text: str) -> str | None:
+    """Normalize Netscape or JSON-exported cookies into strict Netscape HTTP Cookie File format.
+
+    Handles:
+      - UTF-8 BOM & Windows CRLF line endings
+      - JSON cookie exports (e.g., Cookie-Editor / EditThisCookie) -> Netscape TSV
+      - Missing '# Netscape HTTP Cookie File' header line
+      - Spaces replacing tabs during copy-paste into Render Secret Files / Env Vars
+    """
+    text = raw_text.lstrip("\ufeff").strip()
+    if not text:
+        return None
+
+    # 1. Auto-convert JSON cookie exports to Netscape format
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("cookies"), list):
+                parsed = parsed["cookies"]
+            if isinstance(parsed, list):
+                lines = ["# Netscape HTTP Cookie File", "# Converted from JSON export", ""]
+                valid_count = 0
+                for item in parsed:
+                    if not isinstance(item, dict):
+                        continue
+                    domain = str(item.get("domain") or "").strip()
+                    name = str(item.get("name") or "").strip()
+                    value = str(item.get("value") or "")
+                    if not domain or not name:
+                        continue
+                    include_sub = "TRUE" if domain.startswith(".") else "FALSE"
+                    path = str(item.get("path") or "/")
+                    secure = "TRUE" if item.get("secure") else "FALSE"
+                    exp_raw = item.get("expirationDate") or item.get("expiry") or item.get("expires") or 0
+                    try:
+                        expiry = str(max(0, int(float(exp_raw))))
+                    except (TypeError, ValueError):
+                        expiry = "0"
+                    lines.append(f"{domain}\t{include_sub}\t{path}\t{secure}\t{expiry}\t{name}\t{value}")
+                    valid_count += 1
+                if valid_count > 0:
+                    return "\n".join(lines) + "\n"
+        except json.JSONDecodeError:
+            pass
+
+    # 2. Normalize Netscape text format
+    out_lines = ["# Netscape HTTP Cookie File"]
+    valid_entries = 0
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            # Preserve #HttpOnly_ cookie rows, skip duplicate comment headers
+            if line.startswith("#HttpOnly_"):
+                parts = line.split("\t")
+                if len(parts) < 7:
+                    parts = re.split(r"\s+", line, maxsplit=6)
+                if len(parts) == 7:
+                    out_lines.append("\t".join(parts))
+                    valid_entries += 1
+            continue
+
+        parts = line.split("\t")
+        if len(parts) < 7:
+            parts = re.split(r"\s+", line, maxsplit=6)
+        if len(parts) == 7:
+            out_lines.append("\t".join(parts))
+            valid_entries += 1
+
+    if valid_entries == 0:
+        return None
+    return "\n".join(out_lines) + "\n"
+
+
 def _get_cookie_file() -> str | None:
     """Resolve YouTube/social cookies from Render Secret Files or environment variables.
 
     Priority:
       1. COOKIES_FILE env var (explicit path)
       2. /etc/secrets/cookies.txt (Render Secret File default path)
-      3. YTDLP_COOKIES env var (raw Netscape cookies.txt text)
+      3. YTDLP_COOKIES env var (raw Netscape or JSON cookies text)
       4. YTDLP_COOKIES_B64 env var (base64-encoded cookies.txt)
 
-    Copies to a writable temp file because Render secret mounts are read-only and
-    yt-dlp may attempt to update cookie expiry timestamps.
+    Normalizes to strict Netscape format and writes to a writable temp file because
+    Render secret mounts are read-only and yt-dlp may update cookie timestamps.
     """
     writable_target = Path(tempfile.gettempdir()) / "vexel_ytdlp_cookies.txt"
+    raw_content: str | None = None
 
     for candidate in (os.getenv("COOKIES_FILE"), "/etc/secrets/cookies.txt"):
         if candidate and Path(candidate).is_file():
             try:
-                content = Path(candidate).read_bytes()
-                if content.strip():
-                    writable_target.write_bytes(content)
-                    return str(writable_target)
+                text = Path(candidate).read_text(encoding="utf-8", errors="ignore")
+                if text.strip():
+                    raw_content = text
+                    break
             except OSError as exc:  # pragma: no cover - defensive
                 logger.warning("Failed to read cookie file %s: %s", candidate, exc)
 
-    raw_cookies = os.getenv("YTDLP_COOKIES")
-    if raw_cookies and raw_cookies.strip():
-        try:
-            writable_target.write_text(raw_cookies.strip() + "\n", encoding="utf-8")
-            return str(writable_target)
-        except OSError as exc:  # pragma: no cover - defensive
-            logger.warning("Failed to write YTDLP_COOKIES: %s", exc)
+    if not raw_content:
+        raw_cookies = os.getenv("YTDLP_COOKIES")
+        if raw_cookies and raw_cookies.strip():
+            raw_content = raw_cookies
 
-    cookies_b64 = os.getenv("YTDLP_COOKIES_B64")
-    if cookies_b64 and cookies_b64.strip():
-        try:
-            writable_target.write_bytes(base64.b64decode(cookies_b64.strip()))
-            return str(writable_target)
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.warning("Failed to decode YTDLP_COOKIES_B64: %s", exc)
+    if not raw_content:
+        cookies_b64 = os.getenv("YTDLP_COOKIES_B64")
+        if cookies_b64 and cookies_b64.strip():
+            try:
+                raw_content = base64.b64decode(cookies_b64.strip()).decode("utf-8", errors="ignore")
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("Failed to decode YTDLP_COOKIES_B64: %s", exc)
 
-    return None
+    if not raw_content:
+        return None
+
+    normalized = _normalize_netscape_cookies(raw_content)
+    if not normalized:
+        logger.warning("Provided cookies content could not be parsed as Netscape or JSON cookies; ignoring.")
+        return None
+
+    try:
+        writable_target.write_text(normalized, encoding="utf-8")
+        return str(writable_target)
+    except OSError as exc:  # pragma: no cover - defensive
+        logger.warning("Failed to write normalized cookie file: %s", exc)
+        return None
 
 
 def _base_ydl_opts() -> dict[str, Any]:

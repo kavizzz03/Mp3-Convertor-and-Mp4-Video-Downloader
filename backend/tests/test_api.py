@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from fastapi.testclient import TestClient
 
-from app.downloader import DownloadJob, StoredFile
+from app.downloader import DownloadJob, StoredFile, _normalize_netscape_cookies
 from app.main import app, manager
 from app.utils import build_content_disposition, detect_platform, sanitize_filename
 
@@ -56,6 +56,25 @@ def test_analyze_rejects_unsupported_url():
     resp = client.post("/api/analyze", json={"url": "https://example.com/not-supported"})
     assert resp.status_code == 400
     assert "Unsupported URL" in resp.json()["detail"]
+
+
+def test_normalize_cookies_json_and_netscape():
+    # JSON export from browser extension
+    json_raw = '[{"domain": ".youtube.com", "path": "/", "secure": true, "expirationDate": 1893456000.5, "name": "SID", "value": "abc123"}]'
+    converted = _normalize_netscape_cookies(json_raw)
+    assert converted is not None
+    assert converted.startswith("# Netscape HTTP Cookie File\n")
+    assert ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\tabc123" in converted
+
+    # Headerless Netscape with spaces instead of tabs
+    spaced = ".youtube.com TRUE / TRUE 1893456000 PREF f1=50000000"
+    fixed = _normalize_netscape_cookies(spaced)
+    assert fixed is not None
+    assert fixed.startswith("# Netscape HTTP Cookie File\n")
+    assert ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tPREF\tf1=50000000" in fixed
+
+    # Invalid random text returns None instead of crashing yt-dlp
+    assert _normalize_netscape_cookies("just some random text") is None
 
 
 def test_file_download_and_auto_server_deletion(tmp_path: Path):
