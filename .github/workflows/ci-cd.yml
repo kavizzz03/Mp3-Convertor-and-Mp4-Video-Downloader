@@ -5,6 +5,14 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend-test:
@@ -25,7 +33,7 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Install backend dependencies
         run: |
@@ -50,10 +58,10 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: frontend/package.json
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: TypeScript typecheck
         run: npm run typecheck
@@ -62,7 +70,7 @@ jobs:
         run: npm run build
 
   docker-verify:
-    name: Verify Docker Image Build
+    name: Build & Smoke-Test Docker Image
     runs-on: ubuntu-latest
     needs: [backend-test, frontend-build]
     steps:
@@ -77,16 +85,33 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          load: true
           push: false
           tags: vexel-media-downloader:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Smoke-test container health & frontend
+        run: |
+          docker run -d --name vexel-ci-test -p 8000:8000 vexel-media-downloader:ci
+          trap "docker rm -f vexel-ci-test || true" EXIT
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:8000/api/health; then
+              echo ""
+              curl -fsS http://127.0.0.1:8000/ | grep -qi "DownVid Studio"
+              echo "Container health & frontend verified!"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs vexel-ci-test
+          exit 1
+
   deploy-render:
     name: Trigger Render Deploy
     runs-on: ubuntu-latest
     needs: [docker-verify]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     steps:
       - name: Trigger Render Deploy Hook
         env:
